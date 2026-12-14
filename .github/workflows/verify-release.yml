@@ -1,0 +1,384 @@
+name: Verify Pollo Plugins Release
+
+on:
+  push:
+    branches: [main]
+  pull_request_target:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  leak-and-layout-check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main (trusted)
+        uses: actions/checkout@v4
+        with:
+          path: base
+          persist-credentials: false
+
+      - name: Checkout pull request files (data only)
+        if: github.event_name == 'pull_request_target'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Run whitelist and leak guard
+        env:
+          CHECK_DIR: ${{ github.event_name == 'pull_request_target' && 'pr' || 'base' }}
+          BASE_DIR: ${{ github.event_name == 'pull_request_target' && 'base' || '' }}
+        run: |
+          node <<'NODE'
+          const fs = require('node:fs')
+          const path = require('node:path')
+
+          const ROOT = path.resolve(process.env.CHECK_DIR || process.cwd())
+          const BASE = process.env.BASE_DIR ? path.resolve(process.env.BASE_DIR) : ''
+          const EXPECTED_NAME = 'pollo-ai'
+          const AGY_DIR = 'pollo-ai/'
+          const EXPECTED_MCP_URL = 'https://mcp.pollo.ai/mcp'
+          const WORKFLOW_FILE = '.github/workflows/verify-release.yml'
+          const GENERATED_FILES = new Set([
+            'mcp.json',
+            '.cursor-plugin/plugin.json',
+            '.grok-plugin/plugin.json',
+            '.claude-plugin/plugin.json',
+            '.claude-plugin/marketplace.json',
+            '.codex-plugin/plugin.json',
+            'README.md',
+            'assets/icon.png',
+            'assets/logo.png',
+            AGY_DIR + '.antigravity-plugin/plugin.json',
+            AGY_DIR + 'mcp_config.json',
+            AGY_DIR + 'README.md',
+            AGY_DIR + 'assets/logo.png',
+          ])
+          const ALLOWED_FILES = new Set([...GENERATED_FILES, WORKFLOW_FILE])
+          const ALLOWED_EXTS = new Set(['.json', '.md', '.png', '.svg'])
+          const MAX_FILE_BYTES = 5 * 1024 * 1024
+          const FORBIDDEN_EXTS = new Set([
+            '.map', '.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.jsx', '.tsx', '.env',
+          ])
+          const FORBIDDEN_FILES = new Set([
+            'plugin.json', '.mcp.json', 'AGENTS.md',
+            AGY_DIR + 'plugin.json', AGY_DIR + 'mcp.json', AGY_DIR + '.mcp.json', AGY_DIR + 'AGENTS.md',
+          ])
+          const BINARY_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp'])
+          const MAX_SKILL_BYTES = 24 * 1024
+
+          const issues = []
+          const add = (rule, file, message, fix) => issues.push({ rule, file, message, fix })
+
+          const files = new Map()
+          function walk(dir, relBase = '') {
+            for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+              if (relBase === '' && entry.name === '.git') continue
+              const full = path.join(dir, entry.name)
+              const rel = relBase ? relBase + '/' + entry.name : entry.name
+              const st = fs.lstatSync(full)
+              if (st.isSymbolicLink()) {
+                add('no-symlink', rel, 'Symbolic links are forbidden in release output', 'Remove symlink and copy only whitelisted assets')
+                continue
+              }
+              if (st.isDirectory()) { walk(full, rel); continue }
+              // Never load unlisted or oversized files: a pull request could exhaust runner memory.
+              if (st.size > MAX_FILE_BYTES) { add('file-max-size', rel, 'File exceeds ' + MAX_FILE_BYTES + ' bytes', 'Release files are small text and images; remove it'); files.set(rel, Buffer.alloc(0)); continue }
+              files.set(rel, ALLOWED_FILES.has(rel) ? fs.readFileSync(full) : Buffer.alloc(0))
+            }
+          }
+          walk(ROOT)
+
+          // Submodules (160000) and symlinks (120000) leave no regular file behind after checkout; read the Git tree itself.
+          if (fs.existsSync(path.join(ROOT, '.git'))) {
+            const tree = require('node:child_process').execFileSync('git', ['-C', ROOT, 'ls-tree', '-r', '-z', 'HEAD'], { maxBuffer: 16 * 1024 * 1024 }).toString('utf8')
+            for (const entry of tree.split('\0').filter(Boolean)) {
+              const tab = entry.indexOf('\t')
+              const mode = entry.slice(0, entry.indexOf(' '))
+              if (mode !== '100644' && mode !== '100755') add('tree-mode', entry.slice(tab + 1), 'Git entry mode ' + mode + ' is not a regular file', 'Only regular files belong in the release repo; remove submodules and links')
+            }
+          }
+
+          // First commit of a new repo holds only this workflow: nothing to verify yet. Pull requests never take this path.
+          if (!BASE && issues.length === 0 && files.size === 1 && files.has(WORKFLOW_FILE)) {
+            process.stdout.write('PASS: bootstrap commit with only ' + WORKFLOW_FILE + '; release files are checked from the first sync PR.\n')
+            process.exit(0)
+          }
+
+          // A pull request may not touch .github/: the check itself lives there.
+          if (BASE) {
+            const githubFiles = (dir) => {
+              const out = new Map()
+              const visit = (d, rel) => {
+                let st
+                try { st = fs.lstatSync(d) } catch { return }
+                if (st.isSymbolicLink()) {
+                  add('no-symlink', rel, 'Symbolic links are forbidden in release output', 'Remove symlink and copy only whitelisted assets')
+                  out.set(rel, Buffer.from('symlink'))
+                  return
+                }
+                // Only the workflow is read; any other .github path already fails whitelist-file above.
+                if (!st.isDirectory()) return void out.set(rel, rel !== WORKFLOW_FILE ? Buffer.from('unlisted:' + st.size) : st.size > MAX_FILE_BYTES ? Buffer.from('oversize:' + st.size) : fs.readFileSync(d))
+                for (const name of fs.readdirSync(d)) visit(path.join(d, name), rel + '/' + name)
+              }
+              visit(path.join(dir, '.github'), '.github')
+              return out
+            }
+            const before = githubFiles(BASE)
+            const after = githubFiles(ROOT)
+            for (const rel of new Set([...before.keys(), ...after.keys()])) {
+              const a = before.get(rel)
+              const b = after.get(rel)
+              if (!a || !b || !a.equals(b)) {
+                add('no-github-change', rel, 'Pull requests may not change .github/', 'Sync PRs carry generated files only; admins change the workflow in a separate PR')
+              }
+            }
+          }
+
+          const sMapRef = new RegExp('source' + 'MappingURL|source' + 'URL=', 'i')
+          const internalHostRe = new RegExp(
+            [
+              'local' + 'host',
+              '127\\.0\\.0\\.1',
+              '0\\.0\\.0\\.0',
+              '://[^/\\s"\x27)]*internal[^/\\s"\x27)]*',
+              '(?<![a-z0-9.-])(?:[a-z0-9-]+\\.)+internal(?=[/:\\s"\x27),]|$)',
+              '(?:://|\\b)internal\\.[a-z0-9-]+',
+            ].join('|'),
+            'i',
+          )
+          const localPathRe = new RegExp(
+            [
+              '(?:^|[\\s"\x27(=`])/(?:Users|home)/[^\\s"\x27/`]+',
+              '[A-Za-z]:(?:\\\\){1,2}Users(?:\\\\){1,2}[^\\s"\x27\\\\]+',
+              '(?:^|[\\s"\x27(=`])~/(?:[^\\s"\x27`]+)',
+              '/var/' + 'folders/',
+              '/private/' + 'tmp/',
+              '(?:^|[\\s"\x27(=`])/tmp/',
+            ].join('|'),
+          )
+          const fileSchemeRe = new RegExp('fi' + 'le:' + '//', 'i')
+          // Parameter names only, so the report never carries the value.
+          const secretParamRe = /[?&#;](?:access_?token|id_?token|refresh_?token|api_?key|token|secret|client_?secret|password|passwd|pwd|signature|sig|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|auth|key)=/i
+          const clientSecretRe = new RegExp('"client' + '_?secret"\\s*:|\\bCLIENT_' + 'SECRET\\s*=', 'i')
+          const otherHostRe = new RegExp('chat' + '\\s*' + 'gpt', 'i')
+          const otherHostCopyRule = 'no-' + 'chat' + 'gpt-copy'
+          const otherHostLeakRule = 'no-' + 'chat' + 'gpt-private-leak'
+          const secretRe = new RegExp(
+            [
+              '\\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\\b',
+              '\\bgithub_pat_[A-Za-z0-9_]{20,}\\b',
+              '(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*://[^\\s/@]+@',
+              '\\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}\\b',
+              '\\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\\b',
+              '\\bxox[baprs]-[A-Za-z0-9-]{10,}\\b',
+              '\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b',
+              '\\bAIza[0-9A-Za-z_-]{35}\\b',
+              '\\beyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\b',
+              '\\bBearer\\s+[A-Za-z0-9._~+/=-]{16,}',
+              '-----BEGIN [A-Z ]*PRIVATE KEY-----',
+            ].join('|'),
+          )
+          const pipeShellRe = new RegExp(
+            '\\b(?:' + 'cu' + 'rl|' + 'wg' + 'et)\\b[^\\n|]{0,200}\\|\\s*(?:sudo\\s+)?(?:ba' + 'sh|z' + 'sh|sh)\\b',
+            'i',
+          )
+          const schemeRe = /(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*):\/\//gi
+          const badSchemeRe = new RegExp('\\b(?:' + 'java' + 'script|' + 'da' + 'ta):', 'i')
+          // Match by shape only, so this public file never spells out the other package's identifiers.
+          const PNG_CHUNKS = new Set(['IHDR', 'PLTE', 'tRNS', 'sRGB', 'pHYs', 'IDAT', 'IEND'])
+          function pngProblem(buf) {
+            const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])
+            if (buf.length < 8 || !buf.subarray(0, 8).equals(sig)) return 'Not a PNG file'
+            const extra = new Set()
+            let offset = 8
+            while (offset + 12 <= buf.length) {
+              const length = buf.readUInt32BE(offset)
+              const raw = buf.toString('latin1', offset + 4, offset + 8)
+              const type = /^[A-Za-z]{4}$/.test(raw) ? raw : '????'
+              const end = offset + 12 + length
+              if (end > buf.length) return 'PNG chunk ' + type + ' overruns the file'
+              if (!PNG_CHUNKS.has(type)) extra.add(type)
+              if (type === 'IEND') {
+                if (end !== buf.length) return 'Data after PNG IEND'
+                return extra.size ? 'PNG has non-allowlisted chunks: ' + [...extra].join(', ') : ''
+              }
+              offset = end
+            }
+            return 'PNG has no IEND'
+          }
+
+          const privatePluginRe = new RegExp('/' + 'plugin/' + 'mcp\\b|\\bapp-[0-9a-f]{32}\\b', 'i')
+
+          for (const required of GENERATED_FILES) {
+            if (!files.has(required)) {
+              add('whitelist-missing', required, 'Required release file is missing', 'Regenerate bundle via node plugins/pollo-ai/build.mjs pollo-plugins --out <dir>')
+            }
+          }
+
+          for (const [rel, buf] of files.entries()) {
+            const base = path.posix.basename(rel)
+            const ext = path.posix.extname(base).toLowerCase()
+            if (FORBIDDEN_FILES.has(rel)) {
+              add('forbidden-root-file', rel, 'This file is read as a manifest or MCP config and breaks strict validation', 'Remove it; Antigravity uses pollo-ai/mcp_config.json, other hosts share root mcp.json')
+            }
+            if (FORBIDDEN_EXTS.has(ext) || /^\.env(?:\.|$)/i.test(base) || base.toLowerCase().endsWith('.env')) {
+              add('forbidden-ext', rel, 'Forbidden source/map/env file in public bundle', 'Delete this file from the output directory')
+            } else if (rel !== WORKFLOW_FILE && !ALLOWED_EXTS.has(ext)) {
+              add('allowed-ext', rel, 'Extension ' + (ext || '(none)') + ' is not in {.json, .md, .png, .svg}', 'Remove unsupported file type')
+            }
+            if (!ALLOWED_FILES.has(rel)) {
+              add('whitelist-file', rel, 'File is not in the public release whitelist', 'Remove unlisted file or update whitelist deliberately')
+            }
+            if (base.toLowerCase() === 'skill.md' && buf.length > MAX_SKILL_BYTES) {
+              add('skill-max-size', rel, 'SKILL.md exceeds 24KB (' + buf.length + ' bytes)', 'Trim SKILL.md to <= 24576 bytes')
+            }
+            if (ext === '.png') {
+              const problem = pngProblem(buf)
+              if (problem) add('png-chunk-allowlist', rel, problem, 'Regenerate via node plugins/pollo-ai/build.mjs pollo-plugins; it strips PNG metadata')
+            }
+            if (!BINARY_IMAGE_EXTS.has(ext)) {
+              let text = buf.toString('utf8')
+              // JSON escapes quotes and backslashes; also scan the decoded string values.
+              if (ext === '.json') {
+                const strings = []
+                const collect = (v) => { if (typeof v === 'string') strings.push(v); else if (v && typeof v === 'object') for (const [k, item] of Object.entries(v)) { strings.push(k); collect(item) } }
+                try { collect(JSON.parse(text)); text += '\n' + strings.join('\n') } catch {}
+              }
+              if (sMapRef.test(text)) add('no-sourcemap-ref', rel, 'Contains source map reference', 'Strip source map comments from output')
+              if (internalHostRe.test(text)) add('no-internal-domain', rel, 'Contains internal or local domain', 'Replace internal URLs with public production URLs')
+              if (localPathRe.test(text) || fileSchemeRe.test(text)) add('no-local-path', rel, 'Contains machine-local filesystem path', 'Remove local path references')
+              if (secretRe.test(text) || clientSecretRe.test(text) || secretParamRe.test(text)) add('no-secret-token', rel, 'Contains secret/token-shaped string', 'Remove credentials immediately and rotate if exposed')
+              if (otherHostRe.test(text)) add(otherHostCopyRule, rel, 'Mentions another host by name in public copy', 'Neutralize the wording in scripts/ci/pollo-plugins-bundle.mjs neutralizeCopy and regenerate')
+              if (pipeShellRe.test(text)) add('no-curl-pipe-shell', rel, 'Contains piped remote shell command', 'Remove piped shell installation commands')
+              if (badSchemeRe.test(text)) add('no-non-https-url', rel, 'Contains disallowed URI scheme', 'Use only https:// links')
+              for (const m of text.matchAll(schemeRe)) {
+                if (m[1].toLowerCase() !== 'https') {
+                  add('no-non-https-url', rel, 'Found non-https URL scheme: ' + m[1] + '://', 'Use only https:// links')
+                }
+              }
+              if (privatePluginRe.test(text)) {
+                add(otherHostLeakRule, rel, 'Contains private plugin identifier or endpoint of the other plugin package', 'Rebuild from plugins/pollo-ai/build.mjs pollo-plugins')
+              }
+            }
+          }
+
+          function readJson(rel) {
+            const raw = files.get(rel)
+            if (!raw) return null
+            let parsed
+            try {
+              parsed = JSON.parse(raw.toString('utf8'))
+            } catch (err) {
+              add('json-valid', rel, 'Invalid JSON: ' + err.message, 'Fix JSON syntax')
+              return null
+            }
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+              add('json-valid', rel, 'JSON root must be an object', 'Regenerate the file')
+              return null
+            }
+            return parsed
+          }
+
+          function checkLogo(rel, field, value, baseDir = '') {
+            if (typeof value !== 'string' || !value) {
+              add('logo-relative-path', rel, field + ' is missing or not a string', 'Point ' + field + ' to assets/logo.png or assets/icon.png')
+              return
+            }
+            if (!/^(?:\.\/)?assets\/[\w.-]+\.(?:png|svg)$/i.test(value)) {
+              add('logo-relative-path', rel, field + ' must be a relative assets/ path (value not shown; it may contain credentials)', 'Point ' + field + ' to assets/logo.png or assets/icon.png')
+              return
+            }
+            const target = baseDir + value.replace(/^\.\//, '')
+            const buf = files.get(target)
+            if (!buf) {
+              add('logo-relative-path', rel, field + ' target missing: ' + target, 'Include referenced image under assets/')
+              return
+            }
+            const isPng = target.toLowerCase().endsWith('.png') && buf.length >= 24 && buf.readUInt32BE(0) === 0x89504e47
+            const isSvg = target.toLowerCase().endsWith('.svg') && buf.toString('utf8').includes('<svg')
+            if (!isPng && !isSvg) {
+              add('logo-relative-path', rel, field + ' target is not a valid PNG/SVG: ' + target, 'Replace with a valid PNG or SVG image')
+            }
+          }
+
+          function checkServer(rel, key, server, urlField) {
+            if (key === EXPECTED_NAME) add('mcp-server-key', rel, 'MCP server key must not duplicate plugin name', 'Use a distinct key like mcp')
+            if (!server || typeof server !== 'object' || server[urlField] !== EXPECTED_MCP_URL) {
+              add('mcp-prod-url', rel, urlField + ' must be ' + EXPECTED_MCP_URL, 'Set ' + urlField + ' to ' + EXPECTED_MCP_URL)
+            }
+            if (server?.command !== undefined || server?.args !== undefined) {
+              add('mcp-no-stdio', rel, 'Local stdio command/args are forbidden', 'Use remote HTTPS MCP only')
+            }
+            if (server?.auth !== undefined || (server?.headers && Object.keys(server.headers).length > 0)) {
+              add('mcp-no-secrets', rel, 'auth or non-empty headers are forbidden', 'Remove auth and headers from public manifest')
+            }
+          }
+
+          function checkMcpFile(rel, urlField, types) {
+            const parsed = readJson(rel)
+            if (!parsed) return
+            const entries = Object.entries(parsed.mcpServers || {})
+            if (entries.length !== 1) add('mcp-prod-url', rel, 'Expected exactly 1 MCP server', 'Keep 1 server pointing to ' + EXPECTED_MCP_URL)
+            for (const [k, s] of entries) {
+              checkServer(rel, k, s, urlField)
+              if (types && !types.includes(s?.type)) add('mcp-prod-url', rel, 'type must be ' + types.join(' or '), 'Set type to ' + types.join(' or '))
+              if (urlField === 'serverUrl' && s?.url !== undefined) add('mcp-prod-url', rel, 'Use serverUrl instead of url', 'Remove url and keep serverUrl')
+            }
+          }
+          function checkName(rel, m) {
+            if (m && m.name !== EXPECTED_NAME) add('manifest-name', rel, 'name must be ' + EXPECTED_NAME, 'Set name to ' + EXPECTED_NAME)
+          }
+          function checkPointsToRootMcp(rel, m) {
+            if (m && m.mcpServers !== './mcp.json') add('mcp-prod-url', rel, 'mcpServers must be ./mcp.json', 'Point mcpServers to ./mcp.json')
+          }
+
+          const agyRel = AGY_DIR + '.antigravity-plugin/plugin.json'
+          const agy = readJson(agyRel)
+          checkName(agyRel, agy)
+          if (agy) {
+            checkLogo(agyRel, 'logo', agy.logo, AGY_DIR)
+            if (agy.mcpServers !== undefined) add('mcp-prod-url', agyRel, 'Antigravity manifest must not declare mcpServers', 'Keep the server in ' + AGY_DIR + 'mcp_config.json')
+          }
+          checkMcpFile(AGY_DIR + 'mcp_config.json', 'serverUrl')
+          checkMcpFile('mcp.json', 'url', ['http'])
+          const cursor = readJson('.cursor-plugin/plugin.json')
+          checkName('.cursor-plugin/plugin.json', cursor)
+          checkPointsToRootMcp('.cursor-plugin/plugin.json', cursor)
+          if (cursor) checkLogo('.cursor-plugin/plugin.json', 'logo', cursor.logo)
+          const grok = readJson('.grok-plugin/plugin.json')
+          checkName('.grok-plugin/plugin.json', grok)
+          checkPointsToRootMcp('.grok-plugin/plugin.json', grok)
+          checkName('.claude-plugin/plugin.json', readJson('.claude-plugin/plugin.json'))
+          checkMcpFile('.claude-plugin/plugin.json', 'url', ['http'])
+          const market = readJson('.claude-plugin/marketplace.json')
+          if (market) {
+            const list = Array.isArray(market.plugins) ? market.plugins : []
+            if (list.length !== 1 || list[0]?.name !== EXPECTED_NAME || list[0]?.source !== './') {
+              add('manifest-name', '.claude-plugin/marketplace.json', 'plugins must list exactly ' + EXPECTED_NAME + ' with source ./', 'Regenerate marketplace.json')
+            }
+          }
+          const codex = readJson('.codex-plugin/plugin.json')
+          checkName('.codex-plugin/plugin.json', codex)
+          checkPointsToRootMcp('.codex-plugin/plugin.json', codex)
+          if (codex) {
+            checkLogo('.codex-plugin/plugin.json', 'interface.logo', codex.interface?.logo)
+            checkLogo('.codex-plugin/plugin.json', 'interface.composerIcon', codex.interface?.composerIcon)
+          }
+
+          if (issues.length) {
+            for (const item of issues) {
+              process.stderr.write('FAIL [' + item.rule + '] ' + item.file + ': ' + item.message + '\n  Fix: ' + item.fix + '\n')
+            }
+            process.exit(1)
+          }
+          process.stdout.write('PASS: ' + files.size + ' whitelisted release files verified.\n')
+          NODE
