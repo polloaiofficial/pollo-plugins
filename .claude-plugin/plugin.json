@@ -1,0 +1,26 @@
+{
+  "name": "pollo-ai",
+  "version": "1.0.0",
+  "description": "Create, edit, and export video, image, and audio assets with Pollo AI. Start from a brief, product link, script, or reference media, and Pollo AI handles the production end to end, from generating assets to assembling the final cut.",
+  "author": {
+    "name": "Pollo AI",
+    "url": "https://pollo.ai"
+  },
+  "homepage": "https://pollo.ai",
+  "repository": "https://github.com/polloaiofficial/pollo-plugins",
+  "license": "Proprietary",
+  "keywords": [
+    "video",
+    "image",
+    "audio",
+    "creative-studio",
+    "pollo-ai"
+  ],
+  "privacyPolicyUrl": "https://pollo.ai/privacy-policy",
+  "mcpServers": {
+    "pollo": {
+      "type": "http",
+      "url": "https://mcp.pollo.ai/mcp"
+    }
+  }
+}

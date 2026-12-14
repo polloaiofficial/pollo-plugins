@@ -1,0 +1,16 @@
+{
+  "name": "pollo-plugins",
+  "description": "Official Pollo AI plugin for Claude Code.",
+  "owner": {
+    "name": "Pollo AI",
+    "url": "https://pollo.ai"
+  },
+  "plugins": [
+    {
+      "name": "pollo-ai",
+      "source": "./",
+      "description": "Create, edit, and export video, image, and audio assets with Pollo AI. Start from a brief, product link, script, or reference media, and Pollo AI handles the production end to end, from generating assets to assembling the final cut.",
+      "version": "1.0.0"
+    }
+  ]
+}

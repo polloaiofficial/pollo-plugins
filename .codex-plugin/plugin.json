@@ -1,0 +1,40 @@
+{
+  "name": "pollo-ai",
+  "version": "1.0.0",
+  "description": "Create, edit, and export video, image, and audio assets with Pollo AI. Start from a brief, product link, script, or reference media, and Pollo AI handles the production end to end, from generating assets to assembling the final cut.",
+  "author": {
+    "name": "Pollo AI",
+    "url": "https://pollo.ai"
+  },
+  "homepage": "https://pollo.ai",
+  "repository": "https://github.com/polloaiofficial/pollo-plugins",
+  "license": "Proprietary",
+  "keywords": [
+    "video",
+    "image",
+    "audio",
+    "creative-studio",
+    "pollo-ai"
+  ],
+  "mcpServers": "./mcp.json",
+  "interface": {
+    "displayName": "Pollo AI",
+    "shortDescription": "Create and edit video & image",
+    "longDescription": "Create, edit, and export video, image, and audio assets with Pollo AI. Start from a brief, product link, script, or reference media, and Pollo AI handles the production end to end, from generating assets to assembling the final cut.\n\nWith Pollo AI, you can:\n\n• Generate, Edit, and Deliver in One Workflow. Use Director to arrange clips on a timeline, regenerate specific shots on the fly, and layer transitions, titles, AI subtitles, or music. Export finished videos in MP4, MOV, or WebM without switching tools.\n• Access 100+ Pro AI Models and Specialized Skills. Create with Seedance 2.5, Kling 4, Veo 3.1, GPT Image 2.5, and Nano Banana 2.1, plus expert skills for product ads, UGC, brand spots, short dramas, and trailers. Refine assets with 4K upscaling, background or subtitle removal, clip extension, restyling, reframing, and localization in 100+ languages with lip-sync.\n• Scale Production with Consistent Assets and Cost Control. Reuse characters, products, scenes, and styles across projects in a shared workspace synced across your AI host and the web. Run up to 12 tasks simultaneously to accelerate production, with upfront credit estimates and tailored model suggestions to keep spending on track.\n\nFrom first idea to final cut, Pollo AI is your all-in-one creative studio in your AI assistant. Sign in with your Pollo AI account, no API key needed, and start your first project.",
+    "developerName": "Pollo AI",
+    "category": "Creativity",
+    "capabilities": [],
+    "websiteURL": "https://pollo.ai",
+    "supportURL": "https://pollo.ai/contact-us",
+    "privacyPolicyURL": "https://pollo.ai/privacy-policy",
+    "termsOfServiceURL": "https://pollo.ai/terms-and-conditions",
+    "brandColor": "#FF4900",
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/logo.png",
+    "defaultPrompt": [
+      "Create a 60-second film, then fine-tune every shot on the timeline.",
+      "Turn my product into 3 scroll-stopping UGC video concepts.",
+      "Create a story video about a girl following a glowing paper plane into a city above the clouds."
+    ]
+  }
+}
