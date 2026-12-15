@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Pollo AI support
+    url: https://pollo.ai/contact-us
+    about: Questions, bug reports and security issues. This repository is generated and does not accept outside pull requests.
