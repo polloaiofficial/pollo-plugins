@@ -1,4 +1,4 @@
-# Pollo AI for Antigravity
+# Pollo AI
 
 Create, edit, and export video, image, and audio assets with Pollo AI. Start from a brief, product link, script, or reference media, and Pollo AI handles the production end to end, from generating assets to assembling the final cut.
 
