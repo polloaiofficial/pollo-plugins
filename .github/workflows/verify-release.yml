@@ -47,6 +47,8 @@ jobs:
           const AGY_DIR = 'pollo-ai/'
           const EXPECTED_MCP_URL = 'https://mcp.pollo.ai/mcp'
           const WORKFLOW_FILE = '.github/workflows/verify-release.yml'
+          const ISSUE_CONFIG_FILE = '.github/ISSUE_TEMPLATE/config.yml'
+          const ISSUE_CONFIG = "blank_issues_enabled: false\ncontact_links:\n  - name: Pollo AI support\n    url: https://pollo.ai/contact-us\n    about: Questions, bug reports and security issues. This repository is generated and does not accept outside pull requests.\n"
           const GENERATED_FILES = new Set([
             'mcp.json',
             '.cursor-plugin/plugin.json',
@@ -55,6 +57,10 @@ jobs:
             '.claude-plugin/marketplace.json',
             '.codex-plugin/plugin.json',
             'README.md',
+            'LICENSE',
+            'TRADEMARKS.md',
+            'SECURITY.md',
+            ISSUE_CONFIG_FILE,
             'assets/icon.png',
             'assets/logo.png',
             AGY_DIR + '.antigravity-plugin/plugin.json',
@@ -63,6 +69,7 @@ jobs:
             AGY_DIR + 'assets/logo.png',
           ])
           const ALLOWED_FILES = new Set([...GENERATED_FILES, WORKFLOW_FILE])
+          const EXT_EXEMPT_FILES = new Set(['LICENSE', ISSUE_CONFIG_FILE, WORKFLOW_FILE])
           const ALLOWED_EXTS = new Set(['.json', '.md', '.png', '.svg'])
           const MAX_FILE_BYTES = 5 * 1024 * 1024
           const FORBIDDEN_EXTS = new Set([
@@ -125,8 +132,8 @@ jobs:
                   out.set(rel, Buffer.from('symlink'))
                   return
                 }
-                // Only the workflow is read; any other .github path already fails whitelist-file above.
-                if (!st.isDirectory()) return void out.set(rel, rel !== WORKFLOW_FILE ? Buffer.from('unlisted:' + st.size) : st.size > MAX_FILE_BYTES ? Buffer.from('oversize:' + st.size) : fs.readFileSync(d))
+                // Only the workflow and the issue config are read; any other .github path already fails whitelist-file above.
+                if (!st.isDirectory()) return void out.set(rel, rel !== WORKFLOW_FILE && rel !== ISSUE_CONFIG_FILE ? Buffer.from('unlisted:' + st.size) : st.size > MAX_FILE_BYTES ? Buffer.from('oversize:' + st.size) : fs.readFileSync(d))
                 for (const name of fs.readdirSync(d)) visit(path.join(d, name), rel + '/' + name)
               }
               visit(path.join(dir, '.github'), '.github')
@@ -137,6 +144,8 @@ jobs:
             for (const rel of new Set([...before.keys(), ...after.keys()])) {
               const a = before.get(rel)
               const b = after.get(rel)
+              // The generated issue config is the one .github file a sync PR may write, and only with these exact bytes.
+              if (rel === ISSUE_CONFIG_FILE && b && b.equals(Buffer.from(ISSUE_CONFIG))) continue
               if (!a || !b || !a.equals(b)) {
                 add('no-github-change', rel, 'Pull requests may not change .github/', 'Sync PRs carry generated files only; admins change the workflow in a separate PR')
               }
@@ -232,7 +241,7 @@ jobs:
             }
             if (FORBIDDEN_EXTS.has(ext) || /^\.env(?:\.|$)/i.test(base) || base.toLowerCase().endsWith('.env')) {
               add('forbidden-ext', rel, 'Forbidden source/map/env file in public bundle', 'Delete this file from the output directory')
-            } else if (rel !== WORKFLOW_FILE && !ALLOWED_EXTS.has(ext)) {
+            } else if (!EXT_EXEMPT_FILES.has(rel) && !ALLOWED_EXTS.has(ext)) {
               add('allowed-ext', rel, 'Extension ' + (ext || '(none)') + ' is not in {.json, .md, .png, .svg}', 'Remove unsupported file type')
             }
             if (!ALLOWED_FILES.has(rel)) {
