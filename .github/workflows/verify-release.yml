@@ -172,16 +172,16 @@ jobs:
           const otherHostRe = new RegExp('chat' + '\\s*' + 'gpt', 'i')
           const otherHostCopyRule = 'no-' + 'chat' + 'gpt-copy'
           const otherHostLeakRule = 'no-' + 'chat' + 'gpt-private-leak'
+          const urlUserinfoRe = new RegExp('(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*://[^\\s/@]+@', 'i')
           const secretRe = new RegExp(
             [
               '\\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\\b',
               '\\bgithub_pat_[A-Za-z0-9_]{20,}\\b',
-              '(?<![a-z0-9+.-])[a-z][a-z0-9+.-]*://[^\\s/@]+@',
               '\\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}\\b',
               '\\b(?:sk|pk|rk)_(?:live|test)_[A-Za-z0-9]{16,}\\b',
               '\\bxox[baprs]-[A-Za-z0-9-]{10,}\\b',
               '\\b(?:AKIA|ASIA)[0-9A-Z]{16}\\b',
-              '\\bAIza[0-9A-Za-z_-]{35}\\b',
+              '\\bAIza[0-9A-Za-z_-]{35}(?![\\w-])',
               '\\beyJ[A-Za-z0-9_-]{10,}\\.eyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\b',
               '\\bBearer\\s+[A-Za-z0-9._~+/=-]{16,}',
               '-----BEGIN [A-Z ]*PRIVATE KEY-----',
@@ -256,7 +256,7 @@ jobs:
               if (sMapRef.test(text)) add('no-sourcemap-ref', rel, 'Contains source map reference', 'Strip source map comments from output')
               if (internalHostRe.test(text)) add('no-internal-domain', rel, 'Contains internal or local domain', 'Replace internal URLs with public production URLs')
               if (localPathRe.test(text) || fileSchemeRe.test(text)) add('no-local-path', rel, 'Contains machine-local filesystem path', 'Remove local path references')
-              if (secretRe.test(text) || clientSecretRe.test(text) || secretParamRe.test(text)) add('no-secret-token', rel, 'Contains secret/token-shaped string', 'Remove credentials immediately and rotate if exposed')
+              if (secretRe.test(text) || urlUserinfoRe.test(text) || clientSecretRe.test(text) || secretParamRe.test(text)) add('no-secret-token', rel, 'Contains secret/token-shaped string', 'Remove credentials immediately and rotate if exposed')
               if (otherHostRe.test(text)) add(otherHostCopyRule, rel, 'Mentions another host by name in public copy', 'Neutralize the wording in scripts/ci/pollo-plugins-bundle.mjs neutralizeCopy and regenerate')
               if (pipeShellRe.test(text)) add('no-curl-pipe-shell', rel, 'Contains piped remote shell command', 'Remove piped shell installation commands')
               if (badSchemeRe.test(text)) add('no-non-https-url', rel, 'Contains disallowed URI scheme', 'Use only https:// links')
@@ -278,7 +278,8 @@ jobs:
             try {
               parsed = JSON.parse(raw.toString('utf8'))
             } catch (err) {
-              add('json-valid', rel, 'Invalid JSON: ' + err.message, 'Fix JSON syntax')
+              const at = /line \d+ column \d+|position \d+/.exec(err.message)
+              add('json-valid', rel, at ? 'Invalid JSON (' + at[0] + ')' : 'Invalid JSON', 'Fix JSON syntax')
               return null
             }
             if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
